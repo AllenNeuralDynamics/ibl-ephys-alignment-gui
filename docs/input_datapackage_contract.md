@@ -4,6 +4,9 @@ The GUI opens a mouse directory containing a preprocessing `datapackage.json`.
 This input contract is separate from the saved alignment output schema. The
 same input package should open in Code Ocean, on a desktop, or on another
 computer by changing runtime asset locations without rewriting references.
+The recording and collection identify the input stream even if its mount
+point changes. The GUI combines that identity with a local shank index to
+find the corresponding alignment state. See [state ownership](architecture.md#state-ownership).
 
 ## The Four Layers
 
@@ -94,8 +97,9 @@ session; container `ENV` alone may not reach it.
 ## Ephys QC Lives Inside The Collection
 
 The `ephys` reference resolves one collection directory. `EphysDataService`
-loads spikes, clusters, channels, RMS, and PSD ALF objects there. It also
-reads optional shank vectors and `session_notes.txt` there. LFP correlation builders read full/legacy matrices
+loads spikes, clusters, channels, RMS, PSD, and line-amplitude ALF objects
+there. It also reads optional shank vectors, `brain_surface.json`, and
+`session_notes.txt` there. LFP correlation builders read full/legacy matrices
 and `row_channels.json` under `band_corr/`.
 
 Channel-table paths are explicit, but moving only those files does not
@@ -114,7 +118,7 @@ output, not a hardware-channel lookup. Physical depth comes from
 The producer prefers physical prefixes in contact IDs (`s2e17`) for shank
 identity, falling back to normalized SpikeInterface groups, then one shank.
 The GUI validates the channel shank vector and renumbers sorted unique IDs
-into local indices. For producer IDs
+into local indices while retaining producer IDs separately. For producer IDs
 `[2, 2, 5, 5]`, local indices are `[0, 0, 1, 1]`. User labels are one-based.
 Without valid explicit metadata, legacy geometry splitting uses x gaps and
 column assumptions.
@@ -125,6 +129,11 @@ Pick selection normalizes `ephys_shank` values, falling back to legacy
 can use physical one-based shank suffixes; do not infer ephys identity from
 those names. Equal shank counts do not establish a correct join.
 
+A probe with four traced histology shanks can have recorded channels on just
+one shank. The shank selector and the incomplete-save check use the recorded
+channel table, so that input has one alignment target. The available
+histology tracks still describe the physical insertion.
+
 Full matrices are in table order. `row_channels.json` supplies per-shank table
 positions sorted by depth then lateral coordinate. Select both matrix axes
 with those positions and obtain plot coordinates from the table. Producer
@@ -132,7 +141,8 @@ JSON keys are producer shank IDs; legacy suffixes are those IDs plus one.
 The current matrix reader tries local-index keys, one-based alternatives,
 then filename fallbacks; it does not universally translate sparse producer
 IDs. Successful channel selection does not establish full matrix
-compatibility.
+compatibility. Brain-surface candidates use explicit producer-to-local
+remapping.
 
 ## Validation And Compatibility
 

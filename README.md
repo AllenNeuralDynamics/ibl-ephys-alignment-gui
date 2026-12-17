@@ -208,14 +208,11 @@ recent loaded alignment.
 
 ## Developer Documentation
 
-- `CONTRIBUTING.md`: development workflow, required checks, change placement,
-  testing expectations, and commit guidance.
-- `docs/architecture.md`: current ownership, lifecycle, threading, plotting,
-  save, and extension contracts.
-- `docs/reference_line_alignment_contract.md`: coordinate spaces and fitting
-  invariants.
-- [docs/input_datapackage_contract.md](docs/input_datapackage_contract.md):
-  portable asset resolution, ephys QC layout, and channel/shank joins.
-- `TODO.md`: open correctness and product work only.
-- `CLAUDE.md`: Claude entry point directing to `AGENTS.md`.
-- `AGENTS.md`: tool-neutral entry point for coding agents.
+- [Contributing](CONTRIBUTING.md) covers setup, checks, and where to make changes.
+- [Architecture](docs/architecture.md) explains why the boundaries exist and
+  links each workflow to its implementation and tests.
+- [Input datapackage contract](docs/input_datapackage_contract.md) covers asset
+  resolution, ephys collection layout, and channel and shank identity.
+- [Reference-line alignment contract](docs/reference_line_alignment_contract.md)
+  defines depth coordinates, fitting, and linked display behavior.
+- [Open work](TODO.md) tracks known gaps and acceptance criteria.

@@ -1,10 +1,8 @@
 # Reference Line Alignment Contract
 
-Status: developer contract for alignment reference lines and fit behavior.
-
-This document is intentionally narrower than `docs/architecture.md`. It defines
-the coordinate and interaction invariants that must survive changes to the
-desktop renderer, command handlers, or alignment math.
+This contract defines the coordinate and interaction rules for reference lines
+and fits. See the [alignment workflow](architecture.md#trace-a-workflow) for
+the relevant command, geometry, and renderer tests.
 
 ## Spaces
 
@@ -79,6 +77,11 @@ To build the new piecewise-linear warp, the fit command converts each
 raw track coordinate, then pairs that raw track coordinate with the matching
 feature coordinate. The pairs are sorted by feature coordinate without breaking
 their feature/raw-track association.
+
+This conversion preserves the anatomical point chosen by the user as the
+display warp changes. If a new fit treated a previously warped display
+coordinate as a raw track depth, it could move that anatomical point even
+though the user had left the lines in place.
 
 After fit, rendering the active alignment projects the raw track coordinates of
 the active alignment back into warped display space. Therefore each existing

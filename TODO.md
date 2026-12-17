@@ -1,7 +1,5 @@
 # Open Work
 
-Last reconciled against `main`: 2026-08-25.
-
 This file contains unresolved correctness and product work only. Implemented
 architecture belongs in `docs/architecture.md`; completed work is available in
 Git history and should not accumulate here.
@@ -102,9 +100,6 @@ is distinguishable from a sorted recording with low firing rate.
 
 ## Developer Infrastructure
 
-- Update `.github/workflows/ci.yml` to trigger on `main` (or confirm and
-  document an intentional `master`/`develop` branch policy). The current
-  workflow does not run for pushes or pull requests targeting `main`.
 - Decide whether `ruff format --check` and static typing should become gates in
   dedicated cleanup slices. They currently have known debt and are not part of
   CI.

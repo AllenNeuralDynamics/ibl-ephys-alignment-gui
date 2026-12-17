@@ -1,27 +1,22 @@
 # Ephys Alignment GUI Architecture
 
-Status: current implementation and design contract.
+The GUI aligns electrophysiology features to traced histology tracks and saves
+channel locations and alignment history. This guide describes the design on
+`main`. See [Contributing](../CONTRIBUTING.md) for setup and checks.
 
-This document describes the architecture that exists on `main`. It is the
-durable reference for ownership and dependency decisions. Historical refactor
-plans and commit-by-commit migration notes are intentionally not kept here.
+## Why the boundaries exist
 
-## Goals
+The document owns edits by shank, so a probe switch or cache eviction can
+discard display data safely. Autosave checkpoints the document, and full
+save can export inactive alignments from lightweight channel geometry.
 
-The GUI is a stateful scientific workstation. It handles large arrays,
-interactive pyqtgraph items, long-running IO and ANTs transforms, recoverable
-user edits, and multiple cached probe streams. The architecture is intended to:
+A datapackage can open on a desktop or in Code Ocean. Input normalization
+resolves asset locations and channel identities before they enter alignment
+logic, so storage layout and producer conventions stay at the input boundary.
 
-- keep alignment semantics independent of Qt and pyqtgraph;
-- make user work durable across navigation, cache eviction, and crashes;
-- isolate large, disposable runtime data from the editable document;
-- keep long-running work off the GUI thread while preserving Qt object
-  lifetimes;
-- make new plots and workflows additive instead of expanding `MainWindow`;
-- leave the alignment engine reusable by another frontend.
-
-The goal is clear ownership, not maximal abstraction. Broad composition objects
-are acceptable when they contain wiring rather than business behavior.
+Background jobs keep recording loads and coordinate transforms off the GUI
+thread. The desktop owns the workers, and the application uses request
+identity to reject results for stale selections.
 
 ## System Overview
 
@@ -50,6 +45,18 @@ Only `desktop/` and the process entry point may depend on Qt or pyqtgraph.
 `plotting/` must remain toolkit-free. Plotting payloads are plain arrays and
 values; concrete plot items belong to desktop displays.
 
+## Trace a workflow
+
+Start at [AlignmentApp](../src/ephys_alignment_gui/application/app.py) for the
+frontend interface and [AlignmentWorkspace](../src/ephys_alignment_gui/application/workspace.py)
+for how its dependencies are wired. Follow the workflow relevant to the change.
+
+| Workflow | Where to read the code | Where to verify the behavior |
+| --- | --- | --- |
+| Open a datapackage and select a recording, probe, or shank | [Metadata selection](../src/ephys_alignment_gui/application/commands/metadata_selection.py), [data context](../src/ephys_alignment_gui/io/alignment_data_context.py), [load commands](../src/ephys_alignment_gui/application/commands/load_data.py) | [Datapackage loader tests](../tests/io/test_datapackage_loader.py), [application workflow tests](../tests/application/test_app.py) |
+| Fit reference lines and update the display | [Edit commands](../src/ephys_alignment_gui/application/commands/alignment_edit.py), [controller](../src/ephys_alignment_gui/core/controller.py), [alignment geometry](../src/ephys_alignment_gui/geometry/ephys_alignment.py) | [Controller tests](../tests/core/test_controller.py), [reference-line display tests](../tests/desktop/displays/test_reference_line_layer.py) |
+| Save every available alignment and recover interrupted work | [Persistence commands](../src/ephys_alignment_gui/application/commands/alignment_persistence.py), [save input factory](../src/ephys_alignment_gui/application/alignment_save_input_factory.py), [autosave commands](../src/ephys_alignment_gui/application/commands/autosave.py) | [Save input tests](../tests/application/test_alignment_save_input_factory.py), [autosave tests](../tests/application/test_autosave_checkpoint.py), [save worker tests](../tests/desktop/workers/test_alignment_save_runner.py) |
+
 ## Package Responsibilities
 
 | Package | Responsibility |
@@ -63,50 +70,26 @@ values; concrete plot items belong to desktop displays.
 | `plotting/` | Declarative plot registry, menu state, payload builders/caches, and channel-layout logic; no widgets |
 | `desktop/` | Qt shell, concrete views/displays, action coordinators, render presenters, worker runners, dialogs, and teardown |
 
-`launch_gui.py` is a process composition boundary. Its Qt import does not make
-it part of the reusable engine.
-
 ## Construction And Lifetime Ownership
 
-Construction is hierarchical rather than belonging to one undifferentiated
-"composition root":
+`launch_gui.py` creates `QApplication` and `MainWindow`. The window owns its
+widget tree and close handling and retains two Python objects.
+`AlignmentWorkspace` builds the application and exposes `AlignmentApp`.
+`DesktopWorkbench` builds the desktop coordinators, presenters, workers, and
+event subscriptions. Workbench ports adapt shell handles and shared Qt
+services for those desktop components.
 
-- `launch_gui.py` creates `QApplication`, constructs the top-level window, and
-  keeps it alive while the Qt event loop runs;
-- `MainWindow` is the outer desktop bootstrap and Qt widget-tree owner. It
-  constructs shell widgets, delegates feature composition, and owns close-event
-  handling, but contains no feature policy or domain state;
-- `AlignmentWorkspace` composes and owns the toolkit-free application graph
-  exposed through `AlignmentApp`;
-- `DesktopWorkbench` composes and owns desktop coordinators, presenters, worker
-  runners, and event subscriptions;
-- the Workbench port factory creates adapters over explicit shell handles and
-  shared Qt infrastructure used by multiple coordinators.
-
-Qt parent/child ownership governs `QObject` and widget lifetimes. Explicit
-Python owners govern non-`QObject` lifetimes: `MainWindow` retains the workspace
-and Workbench, the Workbench retains its feature clusters and subscriptions,
-and port callables retain shared shell infrastructure. A broad construction
-object is acceptable when it only wires dependencies; feature behavior must
-still remain at its owning boundary.
+Qt parentage governs widget lifetimes. The window and workbench retain their
+Python-owned dependencies for as long as the desktop uses them.
 
 ## State Ownership
 
-Four state owners must remain distinct.
-
 ### AlignmentDocument
 
-`core/document.py` owns durable user work and workflow selection:
-
-- mouse, recording, probe, and shank selection;
-- output-root and output-package identity;
-- per-`AlignmentKey` editable `AlignmentState` values;
-- active feature/track control points, pending reference lines, edit history,
-  previous loaded alignments, and save revisions;
-- loaded/dirty flags needed by commands and recovery.
-
-It contains no Qt objects, image volumes, spike arrays, plot payloads, or file
-services. It is the source of truth for autosave and full-save scope.
+`AlignmentDocument` owns selection, output paths, and editable state per
+shank. That state includes pending reference lines, active and previous
+alignments, edit history, and save revisions. Autosave and full save take
+their scope from the document.
 
 `AlignmentKey = (recording_id, ephys_collection, shank_idx)` identifies one
 alignment unit. `shank_idx` is zero-based internally. Display names and probe
@@ -114,77 +97,50 @@ IDs are not stable substitutes for this key.
 
 ### AlignmentDataContext
 
-`io/alignment_data_context.py` owns normalized facts from the selected input
-datapackage:
-
-- the `MouseRoot` and immutable `InputDatasetSnapshot`;
-- selected `ProbeInfo` and normalized channel tables keyed by recording and
-  ephys collection for the current dataset;
-- recording/probe/shank lookup and external asset resolution.
-
-Channel tables survive stream-runtime eviction and are cleared when the input
-dataset is replaced. Probe selection, stream preload, and save preflight share
-this metadata.
-
-This context does not own edits or dirty state. Save-time geometry is derived
-from its input snapshot through `SaveGeometryCatalog`, rather than by scanning
-the filesystem or loading interactive stream runtimes.
+`AlignmentDataContext` owns the resolved `MouseRoot`, immutable
+`InputDatasetSnapshot`, and selected `ProbeInfo`. Probe selection, preload,
+and save preflight share channel tables keyed by recording and ephys
+collection. Those tables survive stream eviction and clear when the input
+dataset changes.
 
 ### Runtime State
 
-`SessionRuntime` owns active and cached `EphysStreamRuntime` objects. A stream
-runtime owns its ephys arrays, shank views, and derived plot payload caches.
-Runtime state is an accelerator: it may be evicted without losing user edits.
-
-The stream cache is LRU-bounded by `EPHYS_ALIGNMENT_MAX_CACHED_STREAMS`
-(default `3`). Evicting a stream clears its derived caches. Histology is
-mouse-scoped and reused across streams for the same mouse root. Slice and
-histology-channel caches are similarly disposable.
+`SessionRuntime` caches stream arrays, shank views, and plot payloads. Its LRU
+limit comes from `EPHYS_ALIGNMENT_MAX_CACHED_STREAMS` and defaults to three
+streams. Eviction clears a stream’s derived caches. Histology is shared
+across streams within a mouse root.
 
 ### Desktop View State
 
-Desktop views and displays own widgets, menus, pyqtgraph items, axes, popup
-lifetimes, reference-line handles, and signal connections. `MainWindow` owns
-outer desktop bootstrap and top-level shutdown only. It must not become a
-source of feature policy, domain state, or runtime data.
-
-Frontend-independent display choices, such as the unit filter and annotation
-source, live in core display state and are changed through app commands.
+Desktop views own the widgets, axes, popups, and reference-line handles.
+Commands update frontend-independent choices such as the unit filter and
+annotation source in core display state.
 
 ## Application Boundary
 
-`AlignmentWorkspace` is the Qt-free composition root. It builds the document,
-controller, metadata context, runtime, services, command handlers, queries, and
-event bus. Frontends receive its narrow `AlignmentApp` port:
+`AlignmentWorkspace` assembles the toolkit-free application. Frontends use
+its `AlignmentApp` interface.
 
 ```python
 app.commands  # mutate or sequence a use case
 app.queries  # return plain rendering/read-model data
 app.events  # typed semantic event bus
+app.foreground_operations  # coordinate overlapping foreground workflows
 ```
 
-Desktop code should not reach through the workspace to its document, runtime,
-controller, or services. `MainWindow` retains `_workspace` only to own the
-composition root's lifetime and passes `workspace.app` into the workbench.
+The workbench receives `workspace.app`. It redraws from queries after events
+and leaves alignment state in the document.
 
 ### Commands
 
-A command represents user intent and may mutate document state, coordinate IO,
-update runtime caches, and publish events. Non-trivial commands are split into
-focused handlers under `application/commands/` for metadata selection, paths,
-shanks, loading, loaded-shank preparation, alignment editing, display state,
-autosave, and persistence.
-
-Commands establish policy and sequence side effects. They use
-`AlignmentController` for validated document/domain transitions rather than
-mutating the document ad hoc.
+Commands under `application/commands/` sequence user actions, including
+loading, fitting, and saving. They coordinate IO and caches, call the
+controller for document edits, and publish outcomes.
 
 ### Controller
 
-`AlignmentController` is document-mutation authority. It applies validated
-selection and alignment state transitions and delegates pure alignment edits to
-domain services. It does not own Qt presentation, worker threads, runtime cache
-lifecycle, repositories, or event publication.
+`AlignmentController` validates and applies document transitions. It
+delegates alignment calculations to domain services.
 
 ### Queries
 
@@ -195,11 +151,21 @@ document edit history or persist files.
 
 ### Events
 
-Events report semantic outcomes such as alignment edits, shank changes, stream
-activation, load progress, save progress, path changes, autosave recovery, and
-display-setting changes. Events carry no Qt objects and should not become
-generic "refresh everything" messages. Presenters respond by querying current
-read models and updating focused views.
+Events report outcomes such as an alignment edit or a completed load.
+Presenters use those outcomes to refresh the affected views.
+
+### A browser frontend can reuse the Python application
+
+`AlignmentApp` runs in-process. A web server could own one workspace per
+editing session, dispatch commands, run jobs, and send query data and events
+to the browser. Python would still resolve assets, fit alignments, and write
+output. The browser would own rendering and interaction, including the linked
+viewport and [reference-line contract](reference_line_alignment_contract.md).
+Running the engine in the browser itself would also require porting native
+dependencies, file access, and transforms.
+
+Use the [workflow map](#trace-a-workflow) to trace a shank from load through
+fit, save, and recovery when evaluating a new frontend.
 
 ## Desktop Boundary
 
@@ -215,14 +181,10 @@ The desktop package is organized by role:
 - `workers/` adapt Qt-free jobs to QThread lifecycles;
 - `actions/` contain focused desktop interaction helpers.
 
-A coordinator may orchestrate a dialog and command call, but it must not
-compute alignment math. A presenter may choose how to render a read model, but
-it must not perform persistence or mutate the document. A view/display may own
-Qt handles, but it must not reach into application internals.
+Dock panels follow the same split. The shell creates the widgets, a view
+wraps them, and a presenter fills them from queries in `render_docks`.
 
 ## Selection And Load Lifecycle
-
-Loading is selection-driven; there is no normal Load Data button path.
 
 1. Selecting a mouse root validates `datapackage.json`, builds the normalized
    input snapshot, clears state belonging to a different root, and starts a
@@ -236,74 +198,35 @@ Loading is selection-driven; there is no normal Load Data button path.
 5. A fresh load runs as a Qt-free `LoadDataJob` through a desktop QThread
    runner. Result publication and activation return to the GUI thread.
 
-After activation, the desktop may preload the next unloaded probe in the same
-recording and warm selected plot payload caches. If the user selects the stream
-currently being preloaded, the foreground operation promotes/joins that work
-instead of duplicating IO. A foreground load likewise joins matching in-flight
-or completed histology warmup.
-
-Load IDs and mouse-root identity guard against stale worker results. Changing
-mouse root is the hard cache/cancellation boundary; same-root recording and
-probe navigation preserves useful cached runtimes and preloads.
+The desktop can preload the next probe and warm plot caches. Foreground loads
+reuse matching preload and histology work. Load IDs and mouse-root identity
+guard result publication. Changing the mouse root cancels outstanding load
+work and clears its caches.
 
 ## Threading And Shutdown
 
-Long-running units of work are Qt-free jobs with typed requests, results,
-progress callbacks, and cooperative cancellation tokens. Desktop runners own
-QThreads and deliver results to the GUI thread. Current threaded work includes
-fresh loads, speculative stream preloads, plot-payload warmup, and full save.
+Qt-free jobs take typed requests and report results, progress, and
+cancellation. Desktop runners deliver results on the GUI thread and retain
+each `QThread` until it stops. Cancellation is cooperative and may wait for
+native IO. Shutdown requests cancellation and keeps the event loop alive
+until runners can finish cleanup.
 
-Rules:
+The frontend acquires a `ForegroundOperationGate` lease for selection changes,
+autosave recovery, alignment import, full save, and output changes. Async
+workflows hold the lease through result publication and GUI cleanup.
+Conflicts report the active operation. Shutdown closes the gate to new work.
+Preloads and warmups use their own cancellation and stale-result rules so
+they can overlap compatible foreground work.
 
-- workers must not touch widgets or pyqtgraph objects;
-- cancellation is cooperative and may wait for non-interruptible native IO;
-- late or stale results must be ignored by lifecycle identity checks;
-- a QThread object must remain referenced until the native thread has stopped;
-- cleanup callbacks must not destroy their own still-running QThread;
-- application shutdown requests cancellation and keeps the event loop alive
-  behind a shutdown dialog until all runners can be finalized.
+The `BusyStateManager` owns desktop widget, cursor, and status state.
+Coordinators acquire busy leases through `DesktopBusyPorts`. A widget stays
+disabled until its last disabling lease ends, even when jobs finish out of
+order. Presentation changes run on the GUI thread.
 
-Worker scheduling and desktop busy presentation are separate concerns.
-Foreground load, speculative preload/warmup, save, and shutdown each retain
-domain-specific exclusion, cancellation, promotion, and stale-result policy. A
-global FIFO work queue must not replace those policies: for example, a newer
-probe selection supersedes stale selection work rather than waiting behind it.
-
-Cross-workflow mutation is serialized by the application-owned
-`ForegroundOperationGate`, exposed directly by `AlignmentApp`.
-Desktop coordinators acquire an explicit lease before changing mouse root,
-activating a session/probe/shank, recovering autosave, importing alignments,
-publishing a full save, or replacing the output package root. Async load and
-save retain their leases until terminal result publication and GUI cleanup;
-synchronous workflows release on scope exit. A conflict is rejected with the
-active operation named rather than queued implicitly. Shutdown puts the gate
-in a terminal state so no new foreground workflow can begin while current work
-is settling.
-
-The gate is intentionally not a scheduler for speculative stream preload,
-histology warmup, or plot-payload warmup. Those jobs may overlap foreground
-work when their domain lifecycle allows it and retain their own cancellation,
-promotion/join, and stale-result rules. Frontends are responsible for acquiring
-the application gate around these foreground workflows; application commands
-remain Qt-free and do not manipulate desktop busy presentation.
-
-Shared widget, cursor, and status-bar busy state is owned by one
-`BusyStateManager` per Workbench port set. Coordinators acquire leases through
-`DesktopBusyPorts`; they must not independently snapshot and restore widget
-enabled state. Leases may overlap and finish out of order. A widget is enabled
-only after its last disabling lease is released, and manager-imposed parent
-disabling must not be mistaken for the child's desired disabled state. Worker
-completion is delivered to the GUI thread before a lease is released or any Qt
-state is changed. Mutexes do not substitute for this ownership model because
-Qt presentation changes belong on the GUI thread.
-
-The save worker launches ANTs point transforms in a subprocess by default. The
-parent polls the cancellation token and terminates, then kills if necessary,
-the transform process on cancellation. Temporary request, array, stdout, and
-stderr files live in a scoped temporary directory and are removed when the
-operation exits. `EPHYS_ALIGNMENT_ANTS_POINTS_SUBPROCESS=0` is a diagnostic
-escape hatch that restores in-process execution and therefore loses
-mid-transform cancellation.
+The save worker runs ANTs transforms in a subprocess by default so it can
+terminate a transform on cancellation. Setting
+`EPHYS_ALIGNMENT_ANTS_POINTS_SUBPROCESS=0` runs transforms in-process and
+removes mid-transform cancellation.
 
 ## Plotting And Depth Displays
 
@@ -317,8 +240,8 @@ keyed where display choices, such as unit filtering, change the payload. Cache
 eviction follows stream-runtime eviction. Desktop displays convert payloads
 into pyqtgraph items and own their teardown.
 
-Depth plots use physical channel depth. Channel row/index order is never a
-valid proxy for depth, especially for split-bank or irregular channel maps.
+Depth plots use physical channel depth, including for split-bank and
+irregular channel maps.
 
 The image, line, probe, warped annotation, original annotation, scale, ruler,
 and perpendicular-slice plots share one depth viewport. Their actual ViewBox
@@ -329,15 +252,10 @@ constraint.
 
 ## Alignment Semantics
 
-Reference-line capture and fitting use three distinct coordinate concepts:
-feature depth, raw track depth, and warped display depth. The exact behavior and
-idempotence invariants are specified in
-`docs/reference_line_alignment_contract.md`. Read that contract before changing
-reference lines, fitting, undo/redo, or depth rendering.
-
-Core warp math lives in `geometry/ephys_alignment.py`. Desktop line handles are
-only interaction/rendering objects; pending line coordinates and committed
-alignments belong to document state.
+The [reference-line contract](reference_line_alignment_contract.md) defines
+feature depth, raw track depth, and warped display depth. The document stores
+pending coordinates and committed alignments. The warp math lives in
+`geometry/ephys_alignment.py`.
 
 ## Save, Autosave, And Recovery
 
@@ -362,101 +280,54 @@ the packaged JSON Schema.
 
 ### Autosave
 
-Autosave is a cheap, atomic serialization of `AlignmentDocument`; it performs
-no ephys loading, histology loading, plotting, or ANTs work. Commands checkpoint
-after alignment/import changes and before navigation transitions when an output
-package exists. A successful full save clears the checkpoint.
+Autosave atomically checkpoints the document after edits or imports and
+before navigation when an output package exists. A successful full save
+clears the checkpoint.
 
-Recovery is explicit through `File -> Recover Autosave...`. The user first
-loads the matching mouse root. Recovery validates mouse and alignment keys,
-writes `alignment_document.pre_restore.json` when replacing meaningful live
-state, restores valid states into the existing document, marks runtime data
-unloaded, and activates the recovered selection through the normal desktop
-selection path.
+To recover, open the matching mouse root and choose
+`File -> Recover Autosave...`. Recovery validates alignment keys, backs up
+meaningful current work to `alignment_document.pre_restore.json`, and activates
+the recovered selection through the usual load path.
 
 ### Full Save
 
-Full save writes every saveable document state, not only the active or dirty
-state. A state is saveable once it has an active alignment, including a visited
-initialized alignment or a previously loaded alignment. Before save, the
-incomplete-set check reports recorded shanks without a saveable state. It uses
-the same normalized channel tables as the selector. A background preflight
-reads uncached tables and reports unreadable streams as unverified coverage.
+Full save writes every document state with an active alignment, including
+initialized and imported alignments. The preflight uses the selector’s channel
+tables to report recorded shanks without an alignment. It reads uncached
+tables in the background and reports unreadable streams as unverified.
 
-Save preparation uses the input dataset snapshot, `SaveGeometryCatalog`, xyz
-picks, atlas context, channel identity, and document control points. It does not
-rehydrate full ephys stream runtimes. CCF/ANTs point transforms are batched
-across the transaction. Files are committed per key with progress and
-cancellation checks.
+`SaveGeometryCatalog` supplies lightweight geometry for inactive streams.
+Save preparation joins that geometry to the input snapshot, xyz picks, atlas
+context, and document control points. The worker batches CCF transforms and
+commits files per shank with progress and cancellation checks.
 
-Missing save-critical metadata fails visibly before document history is marked
-saved. A CCF transform or validation problem is handled differently because
-user data are more important than the derived CCF product: anatomical channel
-locations and alignment history are still written, while CCF status and issues
-are recorded in `alignment_output_metadata*.json` and shown as warnings.
-
-DocDB is optional. A server-side DocDB failure disables further DocDB writes in
-the same save batch without preventing local output files from being written.
+Missing save-critical metadata stops preparation before the document marks
+edits as saved. A CCF conversion failure preserves valid anatomical channel
+locations and alignment history. The GUI reports the issue and records it in
+`alignment_output_metadata*.json`. A DocDB server failure stops further DocDB
+writes for the batch. Local output continues.
 
 ## Data Contracts
 
-[Input datapackage, assets, and ephys collections](input_datapackage_contract.md)
-defines the four layers: structure, asset description, runtime location
-resolution, and convention-loaded collection contents. Preserve the distinction
-when changing IO. In particular, the JSON references the ephys directory;
-it does not enumerate individual QC files or the contents of `band_corr/`.
+The [input datapackage contract](input_datapackage_contract.md) defines
+supported schemas, asset resolution, and ephys collection layout. The IO and
+service layers normalize paths and transform frames. CCF export uses the
+transform sidecar to select SPIM-native or pipeline geometry and defaults to
+the pipeline frame when the sidecar is unavailable. Saved channel rows carry
+`raw_ind`, `contact_id`, and `shank_idx` so consumers can identify them.
 
-The GUI reads a mouse-root `datapackage.json`; it does not discover sessions by
-directory globbing. Input schema majors 3 and 4 are supported. Exact bundled
-schemas are under `io/schemas/aind-ibl-ephys-alignment-datapackage/`; newer minor
-versions in a supported major are validated against the newest compatible
-bundled schema with the version const relaxed.
+## Integrating a data source or feature
 
-Paths and transform frames must be normalized at the IO/service boundary.
-Notably, CCF export detects whether image-to-template transforms expect
-SPIM-native or pipeline geometry from the transform sidecar, defaulting to the
-pipeline frame when the sidecar is unavailable.
+**Data sources.** A session YAML or database adapter should resolve lookup,
+authentication, and paths at the input boundary. Fitting and recovery can
+then use the same recording identities, channel geometry, and histology
+references as the datapackage workflow.
 
-Saved channel rows carry stable output identity (`raw_ind`, `contact_id`, and
-`shank_idx`) rather than relying on row order alone.
+**Alignment proposals.** A channel-prediction job could join versioned
+features to recorded contacts and return a proposed fit. An edit command
+would apply an accepted fit through the controller, so it shares the history,
+save, and recovery behavior of a manual edit.
 
-## Extension Rules
-
-When adding a feature:
-
-- new user intent or side-effect sequencing: add a focused app command handler;
-- new render state: add a focused query returning a plain DTO;
-- new semantic outcome needed by multiple desktop consumers: add a typed event;
-- new ephys plot: add a registry `PlotSpec` and plain payload builder;
-- new Qt behavior or dialog: add it under the appropriate desktop role;
-- new persistent edit state: put it in the document and snapshot contract;
-- new heavy derived data: put it in a runtime cache with explicit invalidation;
-- new producer format: normalize it in `io/` and keep downstream code on one
-  internal representation.
-
-Do not add behavior by giving a view access to `AlignmentWorkspace`, by storing
-arrays in the document, by putting Qt values in query DTOs, or by flattening
-unrelated operations onto `MainWindow`, `DesktopWorkbench`, or `AlignmentApp`.
-
-## Verification
-
-The supported development commands are:
-
-```bash
-uv sync --group dev
-uv run ruff check src tests
-uv run pytest -q
-```
-
-CI runs the same lint and test commands on Python 3.10 for Linux, macOS, and
-Windows. Desktop tests use fakes for widgets and a `QCoreApplication` event loop
-for worker lifecycle tests; they do not require a display server.
-
-Focused tests should be added at the owning boundary. Cross-layer tests are
-appropriate for high-value workflows such as selection-driven load, stale
-worker rejection, autosave recovery, no-runtime full save, CCF fallback, and
-reference-line idempotence.
-
-Open correctness and product work is tracked in `TODO.md`. The TODO is not an
-architecture authority; completed implementation belongs in this document and
-tests, not in a growing migration diary.
+Use an [application test](../tests/application/test_app.py) to verify the
+workflow with a small fixture. For change placement and checks, see
+[Contributing](../CONTRIBUTING.md#place-the-change-and-its-tests).
