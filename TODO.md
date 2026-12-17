@@ -89,6 +89,68 @@ Acceptance: unsupported chunk/channel depths are visibly distinct; sorted
 channels with zero accepted units remain supported; and an unsorted recording
 is distinguishable from a sorted recording with low firing rate.
 
+## Offline Channel Prediction
+
+Use IBL’s offline channel prediction to exercise the
+[application extension boundary](docs/architecture.md#integrating-a-data-source-or-feature).
+Load a versioned feature table from the datapackage, join its rows to recorded
+contacts and shanks, and run prediction as a background job.
+
+Acceptance: prediction runs without Alyx credentials. The user can inspect a
+proposed fit before accepting it. An accepted fit supports the same undo,
+save, and recovery workflow as a manual fit.
+
+## Contributed ephys plots
+
+Let an external Python package contribute a `PlotSpec` for an existing panel
+type. Give builders a documented view of the selected shank's data and
+geometry. The application supplies the menu entry, cache, and renderer.
+
+Acceptance: an example package adds a line plot of the fraction of units
+labeled good by depth. Its builder can be tested without Qt. The plot is
+available when unit labels and depths are present, and a builder failure
+leaves the built-in plots usable.
+
+## Data source adapters
+
+Use IBL’s local session YAML to test a second input source alongside the
+[datapackage](docs/input_datapackage_contract.md). Resolve paths and normalize
+recording and collection identities, channel geometry, and histology tracks
+at the input boundary.
+
+Acceptance: the same local recording opened through either source yields the
+same shank selection and channel identity. Fitting, save, and recovery use
+the shared application workflow. Use this integration to define the adapter
+contract before adding an online source.
+
+## Contributed unit filters
+
+Let labs supply a function that takes the unit metrics table and returns a
+mask over units. Use the same mask across plots that depend on unit selection.
+
+Acceptance: an example filter applies a lab QC rule consistently across
+plots. Switching filters refreshes affected cached payloads. A recording
+with missing metrics keeps its built-in plots usable.
+
+## Headless workflow acceptance test
+
+Add a small input fixture that exercises loading, fitting, saving, and
+recovery through [the application interface](docs/architecture.md#application-boundary).
+
+Acceptance: the workflow runs without Qt and checks shank identity, the
+committed fit, the saved channel locations, and the recovered alignment.
+Use the same expectations to evaluate alternate data sources and frontends.
+
+## Output destination adapters
+
+Define a publishing interface when integrating Alyx. Use Alyx and the
+existing DocDB workflow to identify the shared contract. Each destination
+owns authentication and any destination-specific QC requirements.
+
+Acceptance: the complete local alignment package is available before
+publication. If publishing fails, the user can retry from that package
+without fitting or saving the alignment again.
+
 ## Performance Follow-Up
 
 - Profile full save on real 20+ probe/session packages. Improve progress detail
