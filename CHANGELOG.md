@@ -1,3 +1,9 @@
+## v0.5.1 (2026-12-17)
+
+### Fix
+
+- check recorded shanks for missing alignments
+
 ## v0.5.0 (2026-09-29)
 
 ### Feat
