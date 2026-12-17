@@ -1,3 +1,9 @@
+## v0.5.2 (2026-12-17)
+
+### Fix
+
+- share recorded channel metadata across alignment workflows
+
 ## v0.5.1 (2026-12-17)
 
 ### Fix
