@@ -902,8 +902,8 @@ class LoadDataCommandHandler:
 
         try:
             probe = mouse_root.get_probe(recording_id, probe_name)
-            channel_table = (
-                self.metadata_commands.ephys_data_service.load_channel_table(probe)
+            channel_table = self.data_context.load_channel_table(
+                probe, self.metadata_commands.ephys_data_service.load_channel_table
             )
         except Exception as exc:
             return Failed(f"Failed to prepare preload target {probe_name}: {exc}")

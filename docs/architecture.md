@@ -118,8 +118,13 @@ IDs are not stable substitutes for this key.
 datapackage:
 
 - the `MouseRoot` and immutable `InputDatasetSnapshot`;
-- selected `ProbeInfo` and channel-table metadata;
+- selected `ProbeInfo` and normalized channel tables keyed by recording and
+  ephys collection for the current dataset;
 - recording/probe/shank lookup and external asset resolution.
+
+Channel tables survive stream-runtime eviction and are cleared when the input
+dataset is replaced. Probe selection, stream preload, and save preflight share
+this metadata.
 
 This context does not own edits or dirty state. Save-time geometry is derived
 from its input snapshot through `SaveGeometryCatalog`, rather than by scanning
@@ -373,8 +378,10 @@ selection path.
 
 Full save writes every saveable document state, not only the active or dirty
 state. A state is saveable once it has an active alignment, including a visited
-initialized alignment or a previously loaded alignment. Unvisited states with
-no active alignment are reported before save and are not fabricated.
+initialized alignment or a previously loaded alignment. Before save, the
+incomplete-set check reports recorded shanks without a saveable state. It uses
+the same normalized channel tables as the selector. A background preflight
+reads uncached tables and reports unreadable streams as unverified coverage.
 
 Save preparation uses the input dataset snapshot, `SaveGeometryCatalog`, xyz
 picks, atlas context, channel identity, and document control points. It does not

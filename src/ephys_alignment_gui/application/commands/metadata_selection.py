@@ -122,7 +122,9 @@ class MetadataSelectionCommandHandler:
             probe = self.data_context.probe_info
             assert probe is not None
             if ephys_stream is None:
-                channel_table = self.ephys_data_service.load_channel_table(probe)
+                channel_table = self.data_context.load_channel_table(
+                    probe, self.ephys_data_service.load_channel_table
+                )
             else:
                 self.data_context.validate_cached_stream(ephys_stream)
                 channel_table = ephys_stream.channel_table

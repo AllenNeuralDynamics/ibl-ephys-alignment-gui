@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from ephys_alignment_gui.application.alignment_save_job import (
     AlignmentSaveJobCancelled,
     AlignmentSaveJobCompleted,
     PreparedAlignmentSave,
+)
+from ephys_alignment_gui.application.alignment_save_preflight import (
+    AlignmentSavePreflightResult,
 )
 from ephys_alignment_gui.application.foreground_operations import (
     ForegroundOperation,
@@ -482,6 +486,51 @@ def test_save_continues_when_unvisited_targets_are_confirmed() -> None:
     assert commands.prepare_calls == 1
     assert commands.save_calls == [{"use_docdb": True}]
     assert ("confirm-incomplete", missing) in calls
+
+
+def test_save_waits_for_cold_preflight_before_confirming() -> None:
+    key = AlignmentKey("rec", "stream", 0)
+    gate = ForegroundOperationGate()
+    coordinator, commands, calls = _coordinator(
+        unvisited_targets=(key,), foreground_operations=gate
+    )
+    request = object()
+    coordinator.workspace_queries = SimpleNamespace(
+        prepare_alignment_save_preflight=lambda: request,
+        cache_alignment_save_preflight=lambda prepared, _result: prepared is request,
+    )
+    runner = ManualAlignmentSaveRunner(auto_finish=False)
+    coordinator.preflight_runner = runner
+
+    assert coordinator.save_alignment_outputs()
+    assert gate.active_operation is ForegroundOperation.FULL_SAVE
+    assert commands.prepare_calls == 0
+    assert ("confirm-incomplete", (key,)) not in calls
+
+    runner.finish(AlignmentSavePreflightResult((), ("rec/other: missing table",)))
+
+    assert commands.prepare_calls == 1
+    warning = next(call for call in calls if call[0] == "warning")
+    assert "rec/other: missing table" in warning[2]
+    assert calls.index(warning) < calls.index(("confirm-incomplete", (key,)))
+    assert gate.active_operation is None
+
+
+def test_cancelled_save_preflight_releases_the_save_operation() -> None:
+    gate = ForegroundOperationGate()
+    coordinator, commands, _ = _coordinator(foreground_operations=gate)
+    coordinator.workspace_queries = SimpleNamespace(
+        prepare_alignment_save_preflight=object,
+    )
+    runner = ManualAlignmentSaveRunner(auto_finish=False)
+    coordinator.preflight_runner = runner
+
+    assert coordinator.save_alignment_outputs()
+    assert coordinator.cancel_active_save()
+    runner.finish(AlignmentSaveJobCancelled("cancelled by user"))
+
+    assert commands.prepare_calls == 0
+    assert gate.active_operation is None
 
 
 def test_save_logs_failed_command() -> None:

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ephys_alignment_gui.io.datapackage_loader import (
@@ -11,7 +12,10 @@ from ephys_alignment_gui.io.datapackage_loader import (
     ProbeInfo,
     load_mouse_root,
 )
-from ephys_alignment_gui.io.input_dataset_snapshot import InputDatasetSnapshot
+from ephys_alignment_gui.io.input_dataset_snapshot import (
+    InputDatasetSnapshot,
+    StreamKey,
+)
 from ephys_alignment_gui.services.ephys_data import ChannelTable, EphysStreamData
 
 logger = logging.getLogger(__name__)
@@ -31,16 +35,38 @@ class AlignmentDataContext:
     input_dataset: InputDatasetSnapshot | None = None
     probe_info: ProbeInfo | None = None
     channel_table: ChannelTable | None = None
+    _channel_tables: dict[StreamKey, ChannelTable] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def set_mouse_root(self, mouse_root: Path) -> MouseRoot:
         """Resolve a mouse-root directory and clear selected-probe metadata."""
         loaded = load_mouse_root(Path(mouse_root))
         self.mouse_root = loaded
         self.input_dataset = InputDatasetSnapshot.from_mouse_root(loaded)
+        self._channel_tables.clear()
         self._warn_for_missing_save_critical_paths()
         self.probe_info = None
         self.channel_table = None
         return loaded
+
+    def cached_channel_table(self, probe: ProbeInfo) -> ChannelTable | None:
+        """Return normalized channel metadata for a stream in the current input."""
+        return self._channel_tables.get((probe.recording_id, probe.ephys_collection))
+
+    def remember_channel_table(self, probe: ProbeInfo, table: ChannelTable) -> None:
+        """Retain normalized metadata independently of stream-runtime eviction."""
+        self._channel_tables[(probe.recording_id, probe.ephys_collection)] = table
+
+    def load_channel_table(
+        self, probe: ProbeInfo, loader: Callable[[ProbeInfo], ChannelTable]
+    ) -> ChannelTable:
+        """Reuse or load lightweight channel metadata."""
+        table = self.cached_channel_table(probe)
+        if table is None:
+            table = loader(probe)
+            self.remember_channel_table(probe, table)
+        return table
 
     def list_sessions(self) -> list[str]:
         """Recording IDs available in the current mouse root."""
@@ -119,6 +145,7 @@ class AlignmentDataContext:
                 self.probe_info.num_shanks,
             )
         self.channel_table = channel_table
+        self.remember_channel_table(self.probe_info, channel_table)
 
     def validate_cached_stream(self, stream: EphysStreamData) -> None:
         """Validate a cached stream against the selected probe metadata."""

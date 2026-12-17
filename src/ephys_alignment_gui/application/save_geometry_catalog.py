@@ -14,6 +14,7 @@ from ephys_alignment_gui.core.alignment_output import (
     ChannelOutputIdentity,
 )
 from ephys_alignment_gui.core.document import AlignmentKey
+from ephys_alignment_gui.io.alignment_data_context import AlignmentDataContext
 from ephys_alignment_gui.io.input_dataset_snapshot import (
     InputDatasetSnapshot,
     InputProbeSnapshot,
@@ -45,6 +46,7 @@ class SaveGeometryCatalog:
     """Load and cache save-critical channel geometry without stream runtimes."""
 
     input_dataset: InputDatasetSnapshot | None = None
+    data_context: AlignmentDataContext | None = None
     _channel_table_by_stream: dict[StreamKey, ChannelTable] = field(
         default_factory=dict
     )
@@ -134,6 +136,13 @@ class SaveGeometryCatalog:
 
     def _channel_table_for_probe(self, probe: InputProbeSnapshot) -> ChannelTable:
         stream_key = probe.stream_key
+        if self.data_context is not None:
+            source_probe = self.data_context.probe_for_stream_key(*stream_key)
+            table = self.data_context.cached_channel_table(source_probe)
+            if table is None or table.raw_ind is None or table.shank_indices is None:
+                table = self._load_channel_table(probe)
+                self.data_context.remember_channel_table(source_probe, table)
+            return table
         if stream_key not in self._channel_table_by_stream:
             self._channel_table_by_stream[stream_key] = self._load_channel_table(probe)
         return self._channel_table_by_stream[stream_key]

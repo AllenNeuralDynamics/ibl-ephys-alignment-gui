@@ -2040,7 +2040,12 @@ def test_queries_expose_active_paths_and_output_state(tmp_path) -> None:
     assert queries.workspace.has_output_directory()
 
 
-def test_queries_report_unvisited_alignment_targets(tmp_path: Path) -> None:
+def test_queries_report_unvisited_alignment_targets(tmp_path: Path, monkeypatch) -> None:
+    from ephys_alignment_gui.application.alignment_save_preflight import (
+        AlignmentSavePreflightResult,
+        read_save_preflight,
+    )
+
     workspace = AlignmentWorkspace()
     probe_a = _probe_info(
         probe_name="probeA",
@@ -2048,14 +2053,15 @@ def test_queries_report_unvisited_alignment_targets(tmp_path: Path) -> None:
         num_shanks=4,
         channel_table=_channel_table_paths(
             tmp_path / "streamA",
-            local_coordinates=np.array([[0, 0], [250, 0]]),
-            shank_indices=np.array([0, 1]),
+            local_coordinates=np.array([[0, 0], [0, 20]]),
+            shank_indices=np.array([0, 0]),
         ),
     )
     probe_b = _probe_info(
         probe_name="probeB",
         ephys_collection="streamB",
         num_shanks=1,
+        ephys_dir=tmp_path / "missing-streamB",
     )
     _attach_input_dataset(
         workspace,
@@ -2068,20 +2074,19 @@ def test_queries_report_unvisited_alignment_targets(tmp_path: Path) -> None:
             probes={"rec": {"probeA": probe_a, "probeB": probe_b}},
         ),
     )
-    visited_shank = AlignmentKey("rec", "streamA", 1)
-    visited_state = workspace.document.alignment_state_for(visited_shank)
-    visited_state.active_alignment = ActiveAlignment(
-        feature=np.array([1.0, 2.0]),
-        track=np.array([3.0, 4.0]),
-    )
-    visited_probe = AlignmentKey("rec", "streamB", 0)
-    visited_probe_state = workspace.document.alignment_state_for(visited_probe)
-    visited_probe_state.active_alignment = ActiveAlignment(
-        feature=np.array([5.0, 6.0]),
-        track=np.array([7.0, 8.0]),
-    )
-
-    assert workspace.app.queries.workspace.unvisited_alignment_targets() == (
+    queries = workspace.app.queries.workspace
+    preflight = queries.prepare_alignment_save_preflight()
+    assert preflight is not None
+    result = read_save_preflight(preflight)
+    assert isinstance(result, AlignmentSavePreflightResult)
+    assert len(result.errors) == 1
+    assert "rec/streamB" in result.errors[0]
+    assert "channels.localCoordinates.npy" in result.errors[0]
+    assert queries.cache_alignment_save_preflight(preflight, result)
+    retry = queries.prepare_alignment_save_preflight()
+    assert retry is not None
+    assert retry.probes == (probe_b,)
+    assert queries.unvisited_alignment_targets() == (
         AlignmentKey("rec", "streamA", 0),
     )
     imported_shank = workspace.document.alignment_state_for(
@@ -2089,7 +2094,18 @@ def test_queries_report_unvisited_alignment_targets(tmp_path: Path) -> None:
     )
     imported_shank.import_alignments({"loaded": [[9.0, 10.0], [11.0, 12.0]]})
 
-    assert workspace.app.queries.workspace.unvisited_alignment_targets() == ()
+    assert queries.unvisited_alignment_targets() == ()
+
+    replacement = _mouse_root_with_probe(probe_a)
+    monkeypatch.setattr(
+        "ephys_alignment_gui.io.alignment_data_context.load_mouse_root",
+        lambda _path: replacement,
+    )
+    workspace.data_context.set_mouse_root(replacement.root)
+    assert not queries.cache_alignment_save_preflight(preflight, result)
+    next_preflight = queries.prepare_alignment_save_preflight()
+    assert next_preflight is not None
+    assert next_preflight.probes == (probe_a,)
 
 
 def test_commands_clear_histology_context() -> None:

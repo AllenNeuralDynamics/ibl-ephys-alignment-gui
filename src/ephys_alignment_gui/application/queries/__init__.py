@@ -26,6 +26,7 @@ from ephys_alignment_gui.runtime.slice_data_service import SliceDataRuntimeServi
 from ephys_alignment_gui.services.alignment_derived_data import (
     AlignmentDerivedDataService,
 )
+from ephys_alignment_gui.services.ephys_data import EphysDataService
 
 
 @dataclass
@@ -46,6 +47,7 @@ class AlignmentQueries:
     slice_service: Any | None = None
     region_lookup_service: Any | None = None
     slice_display_policy: SliceDisplayPolicy = field(default_factory=SliceDisplayPolicy)
+    ephys_data_service: EphysDataService = field(default_factory=EphysDataService)
     context: AlignmentQueryContext = field(init=False)
     workspace: WorkspaceStateQueries = field(init=False)
     ephys: EphysPlotQueries = field(init=False)
@@ -64,6 +66,7 @@ class AlignmentQueries:
             display_state=self.display_state,
             histology_context=self.histology_context,
             region_lookup_service=self.region_lookup_service,
+            ephys_data_service=self.ephys_data_service,
         )
         self.ephys = EphysPlotQueries(
             context=self.context,

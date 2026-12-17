@@ -11,10 +11,19 @@ from typing import Any
 from ephys_alignment_gui.application.alignment_save_job import (
     AlignmentSaveJobCancelled,
     AlignmentSaveJobCompleted,
+    PreparedAlignmentSave,
+)
+from ephys_alignment_gui.application.alignment_save_preflight import (
+    AlignmentSavePreflight,
+    AlignmentSavePreflightResult,
+    read_save_preflight,
 )
 from ephys_alignment_gui.application.foreground_operations import (
     ForegroundOperation,
     ForegroundOperationConflict,
+)
+from ephys_alignment_gui.application.queries.workspace_state import (
+    WorkspaceStateQueries,
 )
 from ephys_alignment_gui.application.results import EditedAlignmentOutputsSaved
 from ephys_alignment_gui.core.alignment_events import (
@@ -37,6 +46,7 @@ from ephys_alignment_gui.desktop.workers.alignment_save_runner import (
 )
 
 logger = logging.getLogger(__name__)
+PreflightResult = AlignmentSavePreflightResult | AlignmentSaveJobCancelled
 
 
 @dataclass(frozen=True)
@@ -70,8 +80,14 @@ class DesktopSaveCoordinator:
     commands: Any
     events: Any
     callbacks: DesktopSaveCallbacks
-    save_runner: AlignmentSaveRunner = field(default_factory=QtAlignmentSaveRunner)
+    save_runner: AlignmentSaveRunner[
+        PreparedAlignmentSave, AlignmentSaveJobResult
+    ] = field(default_factory=QtAlignmentSaveRunner)
     foreground_operations: Any | None = None
+    workspace_queries: WorkspaceStateQueries | None = None
+    preflight_runner: AlignmentSaveRunner[
+        AlignmentSavePreflight, PreflightResult
+    ] = field(default_factory=QtAlignmentSaveRunner)
     _active_save_context: Any | None = field(default=None, init=False, repr=False)
     _active_save_context_manager: Any | None = field(
         default=None,
@@ -211,10 +227,81 @@ class DesktopSaveCoordinator:
                 self.callbacks.log_requirement(save_ready.first)
             return False
 
-        if self.save_runner.is_running:
+        if self.has_active_work():
             logger.info("Save request ignored because save work is active")
             return False
 
+        lease = acquire_foreground_operation(
+            self.foreground_operations, ForegroundOperation.FULL_SAVE
+        )
+        if isinstance(lease, ForegroundOperationConflict):
+            logger.error(lease.message)
+            self.callbacks.warning("Operation in Progress", lease.message)
+            return False
+        self._foreground_lease = lease
+        try:
+            queries = self.workspace_queries
+            preflight = queries.prepare_alignment_save_preflight() if queries else None
+        except Exception:
+            self._release_foreground_operation()
+            raise
+        if preflight is not None:
+            return self._start_save_preflight(preflight)
+        return self._confirm_and_start_save()
+
+    def _start_save_preflight(self, prepared: AlignmentSavePreflight) -> bool:
+        """Read uncached channel geometry before asking for save confirmation."""
+        try:
+            dialog = self._save_progress_dialog()
+            dialog.set_cancel_callback(self.cancel_active_save)
+            dialog.show_started(
+                (), message="Checking recorded shanks...", cancel_enabled=True
+            )
+            self._set_save_button_progress("Checking...", "Checking recorded shanks")
+            self.preflight_runner.start(
+                prepared=prepared,
+                run_job=lambda request, *, progress, cancel_token: read_save_preflight(
+                    request, cancel_token=cancel_token
+                ),
+                on_progress=lambda _event: None,
+                on_finished=self._on_save_preflight_finished,
+            )
+        except Exception as exc:
+            self._save_progress_dialog().close_dialog()
+            self._close_save_context(exc)
+            self.callbacks.warning("Could Not Check Recorded Shanks", str(exc))
+            return False
+        return True
+
+    def _on_save_preflight_finished(
+        self, prepared: AlignmentSavePreflight, result: PreflightResult | Failed
+    ) -> None:
+        self._save_progress_dialog().close_dialog()
+        if self._save_cancel_requested_reason is not None or isinstance(
+            result, AlignmentSaveJobCancelled
+        ):
+            self._save_cancel_requested_reason = None
+            self._close_save_context()
+            return
+        if isinstance(result, Failed):
+            self._close_save_context()
+            self.callbacks.warning("Could Not Check Recorded Shanks", result.message)
+            return
+        queries = self.workspace_queries
+        if queries is None or not queries.cache_alignment_save_preflight(
+            prepared, result
+        ):
+            self._close_save_context()
+            return
+        if result.errors:
+            self.callbacks.warning(
+                "Could Not Check Some Recorded Shanks",
+                "Check the channel-table files for these streams. Their alignment "
+                "coverage could not be verified.\n\n" + "\n".join(result.errors),
+            )
+        self._confirm_and_start_save()
+
+    def _confirm_and_start_save(self) -> bool:
         unvisited_targets = self.callbacks.unvisited_alignment_targets()
         if unvisited_targets and not self.callbacks.confirm_incomplete_alignment_save(
             unvisited_targets
@@ -224,6 +311,7 @@ class DesktopSaveCoordinator:
                 "target(s) were not visited",
                 len(unvisited_targets),
             )
+            self._close_save_context()
             return False
 
         use_docdb = self.callbacks.use_docdb()
@@ -236,15 +324,6 @@ class DesktopSaveCoordinator:
         open_context: bool = True,
     ) -> bool:
         """Prepare a save job and run output generation in the background."""
-        lease = acquire_foreground_operation(
-            self.foreground_operations,
-            ForegroundOperation.FULL_SAVE,
-        )
-        if isinstance(lease, ForegroundOperationConflict):
-            logger.error(lease.message)
-            self.callbacks.warning("Operation in Progress", lease.message)
-            return False
-        self._foreground_lease = lease
         try:
             self._save_cancel_requested_reason = None
             self._show_save_preparing()
@@ -314,11 +393,10 @@ class DesktopSaveCoordinator:
     ) -> bool:
         """Settle active save workers before desktop teardown."""
         stopped = True
-        if self.save_runner.is_running:
-            self._save_cancel_requested_reason = reason
-            stopped = (
-                self.save_runner.shutdown(reason, timeout_ms=timeout_ms) and stopped
-            )
+        for runner in (self.preflight_runner, self.save_runner):
+            if runner.is_running:
+                self._save_cancel_requested_reason = reason
+                stopped = runner.shutdown(reason, timeout_ms=timeout_ms) and stopped
         if stopped and (
             self._progress_dialog is not None
             or self._active_save_context_manager is not None
@@ -332,6 +410,7 @@ class DesktopSaveCoordinator:
         """Return whether save work or save UI state is still settling."""
         return (
             self.save_runner.is_running
+            or self.preflight_runner.is_running
             or self._active_save_context_manager is not None
             or self._foreground_lease is not None
         )
@@ -342,6 +421,11 @@ class DesktopSaveCoordinator:
 
     def cancel_active_save(self, reason: str = "cancelled by user") -> bool:
         """Request cooperative cancellation for active save work."""
+        if self.preflight_runner.is_running:
+            self._save_cancel_requested_reason = reason
+            self.preflight_runner.cancel(reason)
+            self._save_progress_dialog().set_cancel_enabled(False)
+            return True
         if self.save_runner.is_running:
             self._save_cancel_requested_reason = reason
             self.save_runner.cancel(reason)

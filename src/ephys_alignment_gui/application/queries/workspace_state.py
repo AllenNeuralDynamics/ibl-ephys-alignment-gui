@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from ephys_alignment_gui.application.alignment_save_preflight import (
+    AlignmentSavePreflight,
+    AlignmentSavePreflightResult,
+)
 from ephys_alignment_gui.application.queries.context import AlignmentQueryContext
 from ephys_alignment_gui.application.results import (
     ActiveProbeSelectionState,
@@ -21,7 +25,6 @@ from ephys_alignment_gui.core.alignment_read_models import (
 )
 from ephys_alignment_gui.core.document import AlignmentKey
 from ephys_alignment_gui.io.alignment_data_context import AlignmentDataContext
-from ephys_alignment_gui.io.datapackage_loader import DataPackageError
 from ephys_alignment_gui.runtime.ephys_stream import StreamKey
 from ephys_alignment_gui.runtime.session import LoadDataPlan, LoadDataTarget
 from ephys_alignment_gui.services.ephys_data import EphysDataService
@@ -38,6 +41,7 @@ class WorkspaceStateQueries:
     display_state: AlignmentDisplayState
     histology_context: Any | None
     region_lookup_service: Any | None
+    ephys_data_service: EphysDataService = field(default_factory=EphysDataService)
 
     def active_shank_selection(self) -> ShankSelectionState:
         """Return the current document-owned shank selection."""
@@ -207,27 +211,48 @@ class WorkspaceStateQueries:
         """Return whether an input mouse-root datapackage is loaded."""
         return self.active_mouse_root_path() is not None
 
+    def prepare_alignment_save_preflight(self) -> AlignmentSavePreflight | None:
+        """Capture missing channel tables for the background save preflight."""
+        if self.data_context is None or self.data_context.mouse_root is None:
+            return None
+        mouse_root = self.data_context.mouse_root
+        probes = tuple(
+            probe
+            for probes in mouse_root.probes.values()
+            for probe in probes.values()
+            if self.data_context.cached_channel_table(probe) is None
+        )
+        if not probes:
+            return None
+        return AlignmentSavePreflight(mouse_root, probes, self.ephys_data_service)
+
+    def cache_alignment_save_preflight(
+        self,
+        prepared: AlignmentSavePreflight,
+        result: AlignmentSavePreflightResult,
+    ) -> bool:
+        """Accept metadata read for the current input dataset."""
+        if (
+            self.data_context is None
+            or self.data_context.mouse_root is not prepared.mouse_root
+        ):
+            return False
+        for probe, table in result.channel_tables:
+            self.data_context.remember_channel_table(probe, table)
+        return True
+
     def unvisited_alignment_targets(self) -> tuple[AlignmentKey, ...]:
-        """Return recorded shanks without saveable alignment state."""
+        """Return verified recorded shanks without saveable alignment state."""
         if self.data_context is None or self.data_context.mouse_root is None:
             return ()
-
-        ephys_data = EphysDataService()
         saveable_keys = set(self.context.document.saveable_alignment_states())
         missing: list[AlignmentKey] = []
         for probes in self.data_context.mouse_root.probes.values():
             for probe in probes.values():
-                try:
-                    n_shanks = ephys_data.load_channel_table(probe).n_shanks
-                except (DataPackageError, OSError, ValueError) as exc:
-                    logger.warning(
-                        "Could not read channel geometry for %s/%s: %s",
-                        probe.recording_id,
-                        probe.ephys_collection,
-                        exc,
-                    )
-                    n_shanks = probe.num_shanks
-                for shank_idx in range(n_shanks):
+                table = self.data_context.cached_channel_table(probe)
+                if table is None:
+                    continue
+                for shank_idx in range(table.n_shanks):
                     key = AlignmentKey(
                         recording_id=probe.recording_id,
                         ephys_collection=probe.ephys_collection,

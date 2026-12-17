@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Generic, Protocol, TypeVar
 
 from PyQt6 import QtCore
 
@@ -13,7 +13,6 @@ from ephys_alignment_gui.application.alignment_save_job import (
     AlignmentSaveCancelToken,
     AlignmentSaveJobCancelled,
     AlignmentSaveJobCompleted,
-    PreparedAlignmentSave,
 )
 from ephys_alignment_gui.core.alignment_events import SaveProgressUpdated
 from ephys_alignment_gui.core.workflow import Failed
@@ -25,27 +24,27 @@ logger = logging.getLogger(__name__)
 
 AlignmentSaveJobResult = AlignmentSaveJobCompleted | AlignmentSaveJobCancelled | Failed
 AlignmentSaveProgressHandler = Callable[[SaveProgressUpdated], None]
-AlignmentSaveFinishedHandler = Callable[
-    [PreparedAlignmentSave, AlignmentSaveJobResult],
-    None,
-]
+_Request = TypeVar("_Request")
+_Result = TypeVar("_Result")
+_JobRequest = TypeVar("_JobRequest", contravariant=True)
+_JobResult = TypeVar("_JobResult", covariant=True)
 
 
-class RunPreparedAlignmentSaveJob(Protocol):
+class RunPreparedAlignmentSaveJob(Protocol[_JobRequest, _JobResult]):
     """Callable that builds and writes prepared alignment outputs."""
 
     def __call__(
         self,
-        prepared: PreparedAlignmentSave,
+        prepared: _JobRequest,
         *,
         progress: AlignmentSaveProgressHandler | None = None,
         cancel_token: AlignmentSaveCancelToken | None = None,
-    ) -> AlignmentSaveJobResult:
+    ) -> _JobResult:
         """Run one prepared alignment save job."""
         ...
 
 
-class AlignmentSaveRunner(Protocol):
+class AlignmentSaveRunner(Protocol[_Request, _Result]):
     """Execution adapter for one prepared alignment save job."""
 
     @property
@@ -56,10 +55,10 @@ class AlignmentSaveRunner(Protocol):
     def start(
         self,
         *,
-        prepared: PreparedAlignmentSave,
-        run_job: RunPreparedAlignmentSaveJob,
+        prepared: _Request,
+        run_job: RunPreparedAlignmentSaveJob[_Request, _Result],
         on_progress: AlignmentSaveProgressHandler,
-        on_finished: AlignmentSaveFinishedHandler,
+        on_finished: Callable[[_Request, _Result | Failed], None],
     ) -> None:
         """Start a prepared alignment save job."""
         ...
@@ -73,7 +72,7 @@ class AlignmentSaveRunner(Protocol):
         ...
 
 
-class AlignmentSaveWorker(QtCore.QObject):
+class AlignmentSaveWorker(QtCore.QObject, Generic[_Request, _Result]):
     """QObject that runs one prepared save job in its owning thread."""
 
     progress = QtCore.pyqtSignal(object)
@@ -82,8 +81,8 @@ class AlignmentSaveWorker(QtCore.QObject):
     def __init__(
         self,
         *,
-        prepared: PreparedAlignmentSave,
-        run_job: RunPreparedAlignmentSaveJob,
+        prepared: _Request,
+        run_job: RunPreparedAlignmentSaveJob[_Request, _Result],
         cancel_token: AlignmentSaveCancelToken,
     ) -> None:
         super().__init__()
@@ -107,21 +106,21 @@ class AlignmentSaveWorker(QtCore.QObject):
 
 
 @dataclass
-class _ActiveAlignmentSaveWorker:
-    prepared: PreparedAlignmentSave
+class _ActiveAlignmentSaveWorker(Generic[_Request, _Result]):
+    prepared: _Request
     cancel_token: AlignmentSaveCancelToken
     thread: QtCore.QThread
-    worker: AlignmentSaveWorker
+    worker: AlignmentSaveWorker[_Request, _Result]
     on_progress: AlignmentSaveProgressHandler
-    on_finished: AlignmentSaveFinishedHandler
+    on_finished: Callable[[_Request, _Result | Failed], None]
 
 
-class QtAlignmentSaveRunner(QtCore.QObject):
-    """Run final alignment save work on a background QThread."""
+class QtAlignmentSaveRunner(QtCore.QObject, Generic[_Request, _Result]):
+    """Run a phase of alignment save work on a background QThread."""
 
     def __init__(self) -> None:
         super().__init__()
-        self._active: _ActiveAlignmentSaveWorker | None = None
+        self._active: _ActiveAlignmentSaveWorker[_Request, _Result] | None = None
 
     @property
     def is_running(self) -> bool:
@@ -132,10 +131,10 @@ class QtAlignmentSaveRunner(QtCore.QObject):
     def start(
         self,
         *,
-        prepared: PreparedAlignmentSave,
-        run_job: RunPreparedAlignmentSaveJob,
+        prepared: _Request,
+        run_job: RunPreparedAlignmentSaveJob[_Request, _Result],
         on_progress: AlignmentSaveProgressHandler,
-        on_finished: AlignmentSaveFinishedHandler,
+        on_finished: Callable[[_Request, _Result | Failed], None],
     ) -> None:
         """Start a prepared save job on a background QThread."""
         if self.is_running:
@@ -222,7 +221,7 @@ class QtAlignmentSaveRunner(QtCore.QObject):
         active.on_progress(event)
 
     @QtCore.pyqtSlot(object)
-    def _handle_finished(self, result: AlignmentSaveJobResult) -> None:
+    def _handle_finished(self, result: _Result | Failed) -> None:
         active = self._active
         if active is None:
             return

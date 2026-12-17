@@ -214,6 +214,7 @@ def build_desktop_workbench_coordinator_cluster(
         commands=app.commands.persistence,
         events=app.events,
         foreground_operations=foreground_operations,
+        workspace_queries=app.queries.workspace,
         callbacks=_save_callbacks(
             ports.save,
             output_folder_prompt,

@@ -161,6 +161,7 @@ class AlignmentWorkspace:
     app: AlignmentApp = field(init=False)
 
     def __post_init__(self) -> None:
+        self.save_geometry_catalog.data_context = self.data_context
         self.ephys_stream_loader = EphysStreamLoader(
             self.data_context,
             self.ephys_data_service,
@@ -282,6 +283,7 @@ class AlignmentWorkspace:
                 slice_service=self.slice_service,
                 region_lookup_service=self.region_lookup_service,
                 slice_display_policy=self.slice_display_policy,
+                ephys_data_service=self.ephys_data_service,
             ),
             events=self.events,
             foreground_operations=self.foreground_operations,
