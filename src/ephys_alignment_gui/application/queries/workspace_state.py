@@ -21,8 +21,10 @@ from ephys_alignment_gui.core.alignment_read_models import (
 )
 from ephys_alignment_gui.core.document import AlignmentKey
 from ephys_alignment_gui.io.alignment_data_context import AlignmentDataContext
+from ephys_alignment_gui.io.datapackage_loader import DataPackageError
 from ephys_alignment_gui.runtime.ephys_stream import StreamKey
 from ephys_alignment_gui.runtime.session import LoadDataPlan, LoadDataTarget
+from ephys_alignment_gui.services.ephys_data import EphysDataService
 
 logger = logging.getLogger(__name__)
 
@@ -206,24 +208,33 @@ class WorkspaceStateQueries:
         return self.active_mouse_root_path() is not None
 
     def unvisited_alignment_targets(self) -> tuple[AlignmentKey, ...]:
-        """Return mouse-root probe/shank targets without saveable alignment state."""
-        input_dataset = (
-            None if self.data_context is None else self.data_context.input_dataset
-        )
-        if input_dataset is None:
+        """Return recorded shanks without saveable alignment state."""
+        if self.data_context is None or self.data_context.mouse_root is None:
             return ()
 
+        ephys_data = EphysDataService()
         saveable_keys = set(self.context.document.saveable_alignment_states())
         missing: list[AlignmentKey] = []
-        for probe in input_dataset.probes:
-            for shank_idx in range(max(int(probe.num_shanks), 0)):
-                key = AlignmentKey(
-                    recording_id=probe.recording_id,
-                    ephys_collection=probe.ephys_collection,
-                    shank_idx=shank_idx,
-                )
-                if key not in saveable_keys:
-                    missing.append(key)
+        for probes in self.data_context.mouse_root.probes.values():
+            for probe in probes.values():
+                try:
+                    n_shanks = ephys_data.load_channel_table(probe).n_shanks
+                except (DataPackageError, OSError, ValueError) as exc:
+                    logger.warning(
+                        "Could not read channel geometry for %s/%s: %s",
+                        probe.recording_id,
+                        probe.ephys_collection,
+                        exc,
+                    )
+                    n_shanks = probe.num_shanks
+                for shank_idx in range(n_shanks):
+                    key = AlignmentKey(
+                        recording_id=probe.recording_id,
+                        ephys_collection=probe.ephys_collection,
+                        shank_idx=shank_idx,
+                    )
+                    if key not in saveable_keys:
+                        missing.append(key)
         return tuple(missing)
 
     def active_output_root(self) -> Path | None:

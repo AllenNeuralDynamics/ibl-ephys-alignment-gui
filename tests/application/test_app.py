@@ -2040,12 +2040,17 @@ def test_queries_expose_active_paths_and_output_state(tmp_path) -> None:
     assert queries.workspace.has_output_directory()
 
 
-def test_queries_report_unvisited_alignment_targets() -> None:
+def test_queries_report_unvisited_alignment_targets(tmp_path: Path) -> None:
     workspace = AlignmentWorkspace()
     probe_a = _probe_info(
         probe_name="probeA",
         ephys_collection="streamA",
-        num_shanks=2,
+        num_shanks=4,
+        channel_table=_channel_table_paths(
+            tmp_path / "streamA",
+            local_coordinates=np.array([[0, 0], [250, 0]]),
+            shank_indices=np.array([0, 1]),
+        ),
     )
     probe_b = _probe_info(
         probe_name="probeB",
